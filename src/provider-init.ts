@@ -13,6 +13,7 @@ import {
 } from './providers/factory.js';
 import { createLlamaCppProvider } from './providers/llamacpp.js';
 import { createOpenAIProvider } from './providers/openai.js';
+import { createCohereProvider } from './providers/cohere.js';
 import {
   loadConfig,
   configFileToProviderConfigs,
@@ -35,8 +36,7 @@ function registerAllProviders(): void {
 
   registerProvider('openai', createOpenAIProvider);
 
-  // TODO Phase 2: Register Cohere provider
-  // registerProvider('cohere', createCohereProvider);
+  registerProvider('cohere', createCohereProvider);
 
   // TODO Phase 3: Register Anthropic provider
   // registerProvider('anthropic', createAnthropicProvider);

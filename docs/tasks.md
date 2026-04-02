@@ -12,12 +12,12 @@ This document provides a detailed, actionable task list for converting QMD from 
 
 - **Phase 1: Foundation** - ✅ COMPLETED (6/6 tasks)
 - **Phase 2: OpenAI Provider** - ✅ COMPLETED (6/6 tasks)
-- **Phase 3: Cohere Provider** - 🔄 NOT STARTED (0/3 tasks)
+- **Phase 3: Cohere Provider** - ✅ COMPLETED (3/3 tasks)
 - **Phase 4: Integration** - 🔄 NOT STARTED (0/5 tasks)
 - **Phase 5: Extended Providers** - 🔄 NOT STARTED (0/3 tasks)
 - **Phase 6: Polish** - 🔄 NOT STARTED (0/4 tasks)
 
-**Total Progress:** 12/27 tasks (44%)
+**Total Progress:** 15/27 tasks (56%)
 
 ---
 
@@ -1113,9 +1113,11 @@ Example output:
 
 ---
 
-## Phase 3: Cohere Provider (Week 2)
+## Phase 3: Cohere Provider (Week 2) - ✅ COMPLETED
 
 ### Task 3.1: Install Cohere Dependencies
+
+**Status:** COMPLETED
 
 **Priority:** High  
 **Estimated effort:** 0.5 hours  
@@ -1138,6 +1140,8 @@ Example output:
 ---
 
 ### Task 3.2: Create Cohere Provider
+
+**Status:** COMPLETED
 
 **Priority:** High  
 **Estimated effort:** 6 hours  
@@ -1340,6 +1344,8 @@ Example output:
 ---
 
 ### Task 3.3: Cohere Provider Tests
+
+**Status:** COMPLETED
 
 **Priority:** High  
 **Estimated effort:** 3 hours  

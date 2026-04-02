@@ -13,3 +13,6 @@ export { LlamaCppProvider, createLlamaCppProvider } from './llamacpp.js';
 
 // OpenAI provider
 export { OpenAIProvider, createOpenAIProvider } from './openai.js';
+
+// Cohere provider
+export { CohereProvider, createCohereProvider } from './cohere.js';
