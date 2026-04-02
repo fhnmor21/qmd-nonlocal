@@ -16,3 +16,12 @@ export { OpenAIProvider, createOpenAIProvider } from './openai.js';
 
 // Cohere provider
 export { CohereProvider, createCohereProvider } from './cohere.js';
+
+// Anthropic provider
+export { AnthropicProvider, createAnthropicProvider } from './anthropic.js';
+
+// HuggingFace provider
+export { HuggingFaceProvider, createHuggingFaceProvider } from './huggingface.js';
+
+// Voyage provider
+export { VoyageProvider, createVoyageProvider } from './voyage.js';

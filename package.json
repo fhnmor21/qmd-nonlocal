@@ -45,6 +45,8 @@
     "url": "https://github.com/tobi/qmd/issues"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^0.82.0",
+    "@huggingface/inference": "^4.13.15",
     "@modelcontextprotocol/sdk": "^1.25.1",
     "better-sqlite3": "^12.4.5",
     "cohere-ai": "^8.0.0",

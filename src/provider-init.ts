@@ -14,6 +14,9 @@ import {
 import { createLlamaCppProvider } from './providers/llamacpp.js';
 import { createOpenAIProvider } from './providers/openai.js';
 import { createCohereProvider } from './providers/cohere.js';
+import { createAnthropicProvider } from './providers/anthropic.js';
+import { createHuggingFaceProvider } from './providers/huggingface.js';
+import { createVoyageProvider } from './providers/voyage.js';
 import {
   loadConfig,
   configFileToProviderConfigs,
@@ -39,14 +42,11 @@ function registerAllProviders(): void {
 
   registerProvider('cohere', createCohereProvider);
 
-  // TODO Phase 3: Register Anthropic provider
-  // registerProvider('anthropic', createAnthropicProvider);
+  registerProvider('anthropic', createAnthropicProvider);
 
-  // TODO Phase 3: Register HuggingFace provider
-  // registerProvider('huggingface', createHuggingFaceProvider);
+  registerProvider('huggingface', createHuggingFaceProvider);
 
-  // TODO Phase 3: Register Voyage provider
-  // registerProvider('voyage', createVoyageProvider);
+  registerProvider('voyage', createVoyageProvider);
 }
 
 // ============================================================================
