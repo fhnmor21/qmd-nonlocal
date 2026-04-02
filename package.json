@@ -46,6 +46,7 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.82.0",
+    "@google/generative-ai": "^0.24.1",
     "@huggingface/inference": "^4.13.15",
     "@modelcontextprotocol/sdk": "^1.25.1",
     "better-sqlite3": "^12.4.5",

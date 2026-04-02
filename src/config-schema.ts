@@ -5,13 +5,6 @@
  */
 
 import type {
-  ProviderConfig,
-  LlamaCppProviderConfig,
-  OpenAIProviderConfig,
-  CohereProviderConfig,
-  AnthropicProviderConfig,
-  HuggingFaceProviderConfig,
-  VoyageProviderConfig,
   ProviderType,
   ModelRole,
 } from './providers/base.js';
@@ -75,7 +68,8 @@ export type ProviderConfigYAML =
   | CohereConfigYAML
   | AnthropicConfigYAML
   | HuggingFaceConfigYAML
-  | VoyageConfigYAML;
+  | VoyageConfigYAML
+  | GeminiConfigYAML;
 
 /**
  * Base YAML config (common fields)
@@ -141,6 +135,21 @@ export interface VoyageConfigYAML extends BaseConfigYAML {
   type: 'voyage';
   model: string;
   inputType?: 'document' | 'query';
+}
+
+/**
+ * Gemini config in YAML
+ */
+export interface GeminiConfigYAML extends BaseConfigYAML {
+  type: 'gemini';
+  model: string;
+  taskType?:
+    | 'RETRIEVAL_QUERY'
+    | 'RETRIEVAL_DOCUMENT'
+    | 'SEMANTIC_SIMILARITY'
+    | 'CLASSIFICATION'
+    | 'CLUSTERING';
+  outputDimensionality?: number;
 }
 
 /**
@@ -290,6 +299,7 @@ export function validateProviderConfig(
     'anthropic',
     'huggingface',
     'voyage',
+    'gemini',
   ];
   if (!validTypes.includes(obj.type as ProviderType)) {
     throw new ConfigValidationError(
@@ -348,6 +358,50 @@ export function validateProviderConfig(
     case 'llamacpp':
       // Model is optional for llamacpp (uses defaults)
       break;
+
+    case 'gemini': {
+      if (!obj.model || typeof obj.model !== 'string') {
+        throw new ConfigValidationError(
+          `Gemini provider requires 'model' field`,
+          'model'
+        );
+      }
+
+      if (obj.outputDimensionality !== undefined) {
+        if (
+          typeof obj.outputDimensionality !== 'number'
+          || !Number.isInteger(obj.outputDimensionality)
+          || obj.outputDimensionality <= 0
+        ) {
+          throw new ConfigValidationError(
+            `Gemini 'outputDimensionality' must be a positive integer`,
+            'outputDimensionality'
+          );
+        }
+      }
+
+      if (obj.taskType !== undefined) {
+        const validTaskTypes = [
+          'RETRIEVAL_QUERY',
+          'RETRIEVAL_DOCUMENT',
+          'SEMANTIC_SIMILARITY',
+          'CLASSIFICATION',
+          'CLUSTERING',
+        ];
+
+        if (
+          typeof obj.taskType !== 'string'
+          || !validTaskTypes.includes(obj.taskType)
+        ) {
+          throw new ConfigValidationError(
+            `Gemini 'taskType' must be one of: ${validTaskTypes.join(', ')}`,
+            'taskType'
+          );
+        }
+      }
+
+      break;
+    }
   }
 
   return config as ProviderConfigYAML;
@@ -489,6 +543,9 @@ export function getRequiredApiKeys(config: ProviderConfigFile): string[] {
         break;
       case 'voyage':
         keys.add('VOYAGE_API_KEY');
+        break;
+      case 'gemini':
+        keys.add('GEMINI_API_KEY (or GOOGLE_AI_API_KEY)');
         break;
     }
   }

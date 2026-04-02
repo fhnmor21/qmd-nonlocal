@@ -13,6 +13,8 @@ Provider configuration docs:
 - [Providers](docs/PROVIDERS.md)
 - [Migration Guide](docs/MIGRATION.md)
 
+Cloud provider support includes OpenAI, Cohere, Anthropic, HuggingFace, Voyage, and Gemini (embeddings).
+
 ## Quick Start
 
 ```sh

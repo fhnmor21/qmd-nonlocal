@@ -16,6 +16,7 @@ Each role can use a different provider/model.
 - `anthropic`: generation
 - `huggingface`: embedding, generation
 - `voyage`: embedding, reranking
+- `gemini`: embedding
 
 ## Config File
 
@@ -30,9 +31,11 @@ Example:
 version: 1
 providers:
   embedding:
-    type: openai
-    model: text-embedding-3-small
-    apiKey: ${OPENAI_API_KEY}
+    type: gemini
+    model: text-embedding-004
+    apiKey: ${GEMINI_API_KEY}
+    # Optional: truncate vectors to reduce storage footprint
+    outputDimensionality: 512
 
   reranking:
     type: cohere
@@ -57,3 +60,4 @@ providers:
 - `qmd pull` only pulls local `llamacpp` models.
 - Cloud providers are never pulled locally.
 - Unsupported operations fail with clear provider errors.
+- Gemini accepts `GEMINI_API_KEY` or `GOOGLE_AI_API_KEY`.

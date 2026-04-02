@@ -270,6 +270,8 @@ export function estimateCost(
     'cohere:embed-english-v3.0': { input: 0.1, output: 0 },
     'anthropic:claude-3-5-sonnet-latest': { input: 3.0, output: 15.0 },
     'voyage:voyage-3-large': { input: 0.12, output: 0 },
+    'gemini:text-embedding-004': { input: 0, output: 0 },
+    'gemini:embedding-001': { input: 0, output: 0 },
   };
 
   const rates = pricingPer1M[`${provider}:${model}`];

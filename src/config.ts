@@ -325,6 +325,15 @@ function yamlToProviderConfig(
         inputType: (yaml as any).inputType,
       };
 
+    case 'gemini':
+      return {
+        ...base,
+        type: 'gemini',
+        model: (yaml as any).model,
+        taskType: (yaml as any).taskType,
+        outputDimensionality: (yaml as any).outputDimensionality,
+      };
+
     default:
       throw new ConfigValidationError(`Unknown provider type: ${type}`);
   }
@@ -420,12 +429,20 @@ export function checkMissingApiKeys(
     // Check if API key is set
     const apiKey = providerConfig.apiKey;
     if (!apiKey) {
-      // Try to find it in environment
-      const envVarName = getEnvVarNameForProvider(providerConfig.type);
-      const envValue = process.env[envVarName];
+      if (providerConfig.type === 'gemini') {
+        const geminiApiKey = process.env.GEMINI_API_KEY;
+        const googleAiApiKey = process.env.GOOGLE_AI_API_KEY;
+        if (!geminiApiKey && !googleAiApiKey) {
+          missing.push(`GEMINI_API_KEY or GOOGLE_AI_API_KEY (for ${role})`);
+        }
+      } else {
+        // Try to find it in environment
+        const envVarName = getEnvVarNameForProvider(providerConfig.type);
+        const envValue = process.env[envVarName];
 
-      if (!envValue) {
-        missing.push(`${envVarName} (for ${role})`);
+        if (!envValue) {
+          missing.push(`${envVarName} (for ${role})`);
+        }
       }
     } else if (apiKey.startsWith('${') && apiKey.endsWith('}')) {
       // Unresolved environment variable
@@ -452,6 +469,8 @@ function getEnvVarNameForProvider(type: ProviderType): string {
       return 'HUGGINGFACE_API_KEY';
     case 'voyage':
       return 'VOYAGE_API_KEY';
+    case 'gemini':
+      return 'GEMINI_API_KEY';
     default:
       return '';
   }

@@ -17,6 +17,7 @@ import { createCohereProvider } from './providers/cohere.js';
 import { createAnthropicProvider } from './providers/anthropic.js';
 import { createHuggingFaceProvider } from './providers/huggingface.js';
 import { createVoyageProvider } from './providers/voyage.js';
+import { createGeminiProvider } from './providers/gemini.js';
 import {
   loadConfig,
   configFileToProviderConfigs,
@@ -47,6 +48,8 @@ function registerAllProviders(): void {
   registerProvider('huggingface', createHuggingFaceProvider);
 
   registerProvider('voyage', createVoyageProvider);
+
+  registerProvider('gemini', createGeminiProvider);
 }
 
 // ============================================================================

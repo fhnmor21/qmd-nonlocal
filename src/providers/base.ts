@@ -16,7 +16,8 @@ export type ProviderType =
   | 'cohere'        // Cohere API (embeddings, generation, reranking)
   | 'anthropic'     // Anthropic API (generation only)
   | 'huggingface'   // HuggingFace Inference API
-  | 'voyage';       // Voyage API (embeddings, reranking)
+  | 'voyage'        // Voyage API (embeddings, reranking)
+  | 'gemini';       // Google Gemini API (embeddings)
 
 /**
  * Model roles in the QMD pipeline
@@ -165,6 +166,33 @@ export interface VoyageProviderConfig extends BaseProviderConfig {
 }
 
 /**
+ * Gemini provider configuration
+ */
+export interface GeminiProviderConfig extends BaseProviderConfig {
+  type: 'gemini';
+
+  /**
+   * Model name (e.g., 'text-embedding-004')
+   */
+  model: string;
+
+  /**
+   * Task type hint for embedding behavior
+   */
+  taskType?:
+    | 'RETRIEVAL_QUERY'
+    | 'RETRIEVAL_DOCUMENT'
+    | 'SEMANTIC_SIMILARITY'
+    | 'CLASSIFICATION'
+    | 'CLUSTERING';
+
+  /**
+   * Optional output dimensions. If set, embeddings are truncated to this size.
+   */
+  outputDimensionality?: number;
+}
+
+/**
  * Union of all provider configurations
  */
 export type ProviderConfig = 
@@ -173,7 +201,8 @@ export type ProviderConfig =
   | CohereProviderConfig
   | AnthropicProviderConfig
   | HuggingFaceProviderConfig
-  | VoyageProviderConfig;
+  | VoyageProviderConfig
+  | GeminiProviderConfig;
 
 // ============================================================================
 // Provider Interface

@@ -25,3 +25,6 @@ export { HuggingFaceProvider, createHuggingFaceProvider } from './huggingface.js
 
 // Voyage provider
 export { VoyageProvider, createVoyageProvider } from './voyage.js';
+
+// Gemini provider
+export { GeminiProvider, createGeminiProvider } from './gemini.js';
