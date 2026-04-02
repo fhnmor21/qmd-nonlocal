@@ -57,6 +57,7 @@ import {
   type RankedResult,
 } from "../src/store.js";
 import type { CollectionConfig } from "../src/collections.js";
+import { shouldSkipLlamaIntegration } from "./test-env.js";
 
 // =============================================================================
 // LlamaCpp Setup
@@ -662,7 +663,7 @@ describe("Document Chunking", () => {
   });
 });
 
-describe.skipIf(!!process.env.CI)("Token-based Chunking", () => {
+describe.skipIf(shouldSkipLlamaIntegration)("Token-based Chunking", () => {
   test("chunkDocumentByTokens returns single chunk for small documents", async () => {
     const content = "This is a small document.";
     const chunks = await chunkDocumentByTokens(content, 900, 135);
@@ -2420,7 +2421,7 @@ describe("Integration", () => {
 // LlamaCpp Integration Tests (using real local models)
 // =============================================================================
 
-describe.skipIf(!!process.env.CI)("LlamaCpp Integration", () => {
+describe.skipIf(shouldSkipLlamaIntegration)("LlamaCpp Integration", () => {
   test("searchVec returns empty when no vector index", async () => {
     const store = await createTestStore();
     const collectionName = await createTestCollection();

@@ -25,6 +25,8 @@ import {
   RateLimitError,
   UnsupportedOperationError,
 } from './base.js';
+import { CircuitBreaker, withRetry } from './resilience.js';
+import { estimateCost, trackUsage } from './usage.js';
 
 type HuggingFaceLikeClient = {
   featureExtraction: (...args: any[]) => Promise<any>;
@@ -41,6 +43,7 @@ export class HuggingFaceProvider implements LLMProvider {
   private lastError?: Date;
   private errorCount = 0;
   private latencies: number[] = [];
+  private breaker = new CircuitBreaker();
 
   constructor(config: HuggingFaceProviderConfig, client?: HuggingFaceLikeClient) {
     if (!config.apiKey) {
@@ -75,13 +78,27 @@ export class HuggingFaceProvider implements LLMProvider {
     const model = (options as { model?: string } | undefined)?.model || this.config.model;
 
     try {
-      const response = await this.client.featureExtraction({
-        model,
-        inputs: input,
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.client.featureExtraction({
+            model,
+            inputs: input,
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       const embeddings = normalizeEmbeddings(response, input.length);
       this.trackTiming(startTime, true);
+
+      trackUsage({
+        provider: 'huggingface',
+        role: 'embedding',
+        model,
+        operation: 'embed',
+      });
 
       return {
         embeddings,
@@ -103,19 +120,41 @@ export class HuggingFaceProvider implements LLMProvider {
     const model = (options?.extra?.model as string | undefined) || this.config.model;
 
     try {
-      const response = await this.client.chatCompletion({
-        model,
-        messages: [
-          ...(options?.systemPrompt ? [{ role: 'system' as const, content: options.systemPrompt }] : []),
-          { role: 'user' as const, content: prompt },
-        ],
-        max_tokens: options?.maxTokens,
-        temperature: options?.temperature,
-        top_p: options?.topP,
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.client.chatCompletion({
+            model,
+            messages: [
+              ...(options?.systemPrompt ? [{ role: 'system' as const, content: options.systemPrompt }] : []),
+              { role: 'user' as const, content: prompt },
+            ],
+            max_tokens: options?.maxTokens,
+            temperature: options?.temperature,
+            top_p: options?.topP,
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       const text = response?.choices?.[0]?.message?.content || '';
       this.trackTiming(startTime, true);
+
+      trackUsage({
+        provider: 'huggingface',
+        role: 'generation',
+        model,
+        operation: 'generate',
+        inputTokens: response?.usage?.prompt_tokens,
+        outputTokens: response?.usage?.completion_tokens,
+        estimatedCostUsd: estimateCost(
+          'huggingface',
+          model,
+          response?.usage?.prompt_tokens || 0,
+          response?.usage?.completion_tokens || 0
+        ),
+      });
 
       return {
         text,

@@ -27,6 +27,8 @@ import {
   RateLimitError,
   UnsupportedOperationError,
 } from './base.js';
+import { CircuitBreaker, withRetry } from './resilience.js';
+import { estimateCost, trackUsage } from './usage.js';
 
 type AnthropicLikeClient = {
   messages: {
@@ -44,6 +46,7 @@ export class AnthropicProvider implements LLMProvider {
   private lastError?: Date;
   private errorCount = 0;
   private latencies: number[] = [];
+  private breaker = new CircuitBreaker();
 
   constructor(config: AnthropicProviderConfig, client?: AnthropicLikeClient) {
     if (!config.apiKey) {
@@ -88,15 +91,22 @@ export class AnthropicProvider implements LLMProvider {
     const model = (options?.extra?.model as string | undefined) || this.config.model;
 
     try {
-      const response = await this.client.messages.create({
-        model,
-        max_tokens: options?.maxTokens ?? 1024,
-        temperature: options?.temperature,
-        top_p: options?.topP,
-        stop_sequences: options?.stopSequences,
-        system: options?.systemPrompt,
-        messages: [{ role: 'user', content: prompt }],
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.client.messages.create({
+            model,
+            max_tokens: options?.maxTokens ?? 1024,
+            temperature: options?.temperature,
+            top_p: options?.topP,
+            stop_sequences: options?.stopSequences,
+            system: options?.systemPrompt,
+            messages: [{ role: 'user', content: prompt }],
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       const text = (response.content || [])
         .filter((block: any) => block?.type === 'text')
@@ -104,6 +114,21 @@ export class AnthropicProvider implements LLMProvider {
         .join('\n');
 
       this.trackTiming(startTime, true);
+
+      trackUsage({
+        provider: 'anthropic',
+        role: 'generation',
+        model,
+        operation: 'generate',
+        inputTokens: response.usage?.input_tokens,
+        outputTokens: response.usage?.output_tokens,
+        estimatedCostUsd: estimateCost(
+          'anthropic',
+          model,
+          response.usage?.input_tokens || 0,
+          response.usage?.output_tokens || 0
+        ),
+      });
 
       return {
         text,

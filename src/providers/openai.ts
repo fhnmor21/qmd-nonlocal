@@ -33,6 +33,8 @@ import {
   parseQueryExpansion,
   type QueryExpansion,
 } from './prompts/query-expansion.js';
+import { CircuitBreaker, withRetry } from './resilience.js';
+import { estimateCost, trackUsage } from './usage.js';
 
 type OpenAIApiError = {
   status?: number;
@@ -50,6 +52,7 @@ export class OpenAIProvider implements LLMProvider {
   private lastError?: Date;
   private errorCount = 0;
   private latencies: number[] = [];
+  private breaker = new CircuitBreaker();
 
   constructor(config: OpenAIProviderConfig, client?: OpenAI) {
     if (!config.apiKey) {
@@ -91,12 +94,19 @@ export class OpenAIProvider implements LLMProvider {
     const model = (options as { model?: string } | undefined)?.model || this.config.model;
 
     try {
-      const response = await this.client.embeddings.create({
-        model,
-        input,
-        encoding_format: 'float',
-        dimensions: options?.dimensions,
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.client.embeddings.create({
+            model,
+            input,
+            encoding_format: 'float',
+            dimensions: options?.dimensions,
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       const usage = this.buildUsage(
         startTime,
@@ -106,6 +116,16 @@ export class OpenAIProvider implements LLMProvider {
       );
 
       this.trackTiming(startTime, true);
+
+      trackUsage({
+        provider: 'openai',
+        role: 'embedding',
+        model,
+        operation: 'embed',
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        estimatedCostUsd: usage.estimatedCost,
+      });
 
       return {
         embeddings: response.data.map((item) => item.embedding),
@@ -128,20 +148,27 @@ export class OpenAIProvider implements LLMProvider {
     const model = (options?.extra?.model as string | undefined) || this.config.model;
 
     try {
-      const response = await this.client.chat.completions.create({
-        model,
-        messages: [
-          ...(options?.systemPrompt
-            ? [{ role: 'system' as const, content: options.systemPrompt }]
-            : []),
-          { role: 'user' as const, content: prompt },
-        ],
-        max_tokens: options?.maxTokens,
-        temperature: options?.temperature,
-        top_p: options?.topP,
-        stop: options?.stopSequences,
-        ...options?.extra,
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.client.chat.completions.create({
+            model,
+            messages: [
+              ...(options?.systemPrompt
+                ? [{ role: 'system' as const, content: options.systemPrompt }]
+                : []),
+              { role: 'user' as const, content: prompt },
+            ],
+            max_tokens: options?.maxTokens,
+            temperature: options?.temperature,
+            top_p: options?.topP,
+            stop: options?.stopSequences,
+            ...options?.extra,
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       const choice = response.choices[0];
       const content = choice?.message?.content;
@@ -159,6 +186,16 @@ export class OpenAIProvider implements LLMProvider {
       );
 
       this.trackTiming(startTime, true);
+
+      trackUsage({
+        provider: 'openai',
+        role: 'generation',
+        model,
+        operation: 'generate',
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        estimatedCostUsd: usage.estimatedCost,
+      });
 
       return {
         text,
@@ -234,21 +271,28 @@ export class OpenAIProvider implements LLMProvider {
     const model = options?.model || this.config.model;
 
     try {
-      const response = await this.client.chat.completions.create({
-        model,
-        messages: [
-          { role: 'system', content: QUERY_EXPANSION_PROMPT },
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.client.chat.completions.create({
+            model,
+            messages: [
+              { role: 'system', content: QUERY_EXPANSION_PROMPT },
+              {
+                role: 'user',
+                content: buildQueryExpansionPrompt(query, {
+                  context: options?.context,
+                  intent: options?.intent,
+                }),
+              },
+            ],
+            max_tokens: options?.maxTokens ?? 1024,
+            temperature: options?.temperature ?? 0.4,
+          }),
           {
-            role: 'user',
-            content: buildQueryExpansionPrompt(query, {
-              context: options?.context,
-              intent: options?.intent,
-            }),
-          },
-        ],
-        max_tokens: options?.maxTokens ?? 1024,
-        temperature: options?.temperature ?? 0.4,
-      });
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       const content = response.choices[0]?.message?.content;
       const raw = typeof content === 'string' ? content : '';
@@ -256,6 +300,21 @@ export class OpenAIProvider implements LLMProvider {
       const filtered = filterExpansionsByRelevance(query, parsed);
 
       this.trackTiming(startTime, true);
+
+      trackUsage({
+        provider: 'openai',
+        role: 'generation',
+        model,
+        operation: 'generate',
+        inputTokens: response.usage?.prompt_tokens,
+        outputTokens: response.usage?.completion_tokens,
+        estimatedCostUsd: estimateCost(
+          'openai',
+          model,
+          response.usage?.prompt_tokens || 0,
+          response.usage?.completion_tokens || 0
+        ),
+      });
 
       return filtered;
     } catch (error) {

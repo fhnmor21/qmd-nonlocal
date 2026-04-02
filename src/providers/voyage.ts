@@ -20,6 +20,8 @@ import {
   RateLimitError,
   UnsupportedOperationError,
 } from './base.js';
+import { CircuitBreaker, withRetry } from './resilience.js';
+import { estimateCost, trackUsage } from './usage.js';
 
 type FetchLike = typeof fetch;
 
@@ -33,6 +35,7 @@ export class VoyageProvider implements LLMProvider {
   private lastError?: Date;
   private errorCount = 0;
   private latencies: number[] = [];
+  private breaker = new CircuitBreaker();
 
   constructor(config: VoyageProviderConfig, fetchImpl?: FetchLike) {
     if (!config.apiKey) {
@@ -64,14 +67,30 @@ export class VoyageProvider implements LLMProvider {
     const inputType = resolveVoyageInputType(this.config.inputType, options?.inputType);
 
     try {
-      const response = await this.request('/embeddings', {
-        model,
-        input,
-        input_type: inputType,
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.request('/embeddings', {
+            model,
+            input,
+            input_type: inputType,
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       const embeddings = (response.data || []).map((item: any) => item.embedding as number[]);
       this.trackTiming(startTime, true);
+
+      trackUsage({
+        provider: 'voyage',
+        role: 'embedding',
+        model,
+        operation: 'embed',
+        inputTokens: response.usage?.total_tokens,
+        estimatedCostUsd: estimateCost('voyage', model, response.usage?.total_tokens || 0, 0),
+      });
 
       return {
         embeddings,
@@ -102,12 +121,19 @@ export class VoyageProvider implements LLMProvider {
     const model = (options as { model?: string } | undefined)?.model || this.config.model;
 
     try {
-      const response = await this.request('/rerank', {
-        model,
-        query,
-        documents: items.map((item) => item.text),
-        top_k: options?.topK || items.length,
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.request('/rerank', {
+            model,
+            query,
+            documents: items.map((item) => item.text),
+            top_k: options?.topK || items.length,
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       let results = (response.data || []).map((item: any) => ({
         id: items[item.index]?.id || '',
@@ -120,6 +146,15 @@ export class VoyageProvider implements LLMProvider {
       }
 
       this.trackTiming(startTime, true);
+
+      trackUsage({
+        provider: 'voyage',
+        role: 'reranking',
+        model,
+        operation: 'rerank',
+        inputTokens: response.usage?.total_tokens,
+        estimatedCostUsd: estimateCost('voyage', model, response.usage?.total_tokens || 0, 0),
+      });
 
       return {
         results,

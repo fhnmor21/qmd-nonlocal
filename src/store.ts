@@ -850,6 +850,24 @@ function initializeDatabase(db: Database): void {
     )
   `);
 
+  // API usage tracking
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS api_usage (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      timestamp TEXT NOT NULL,
+      provider TEXT NOT NULL,
+      role TEXT NOT NULL,
+      model TEXT NOT NULL,
+      operation TEXT NOT NULL,
+      input_tokens INTEGER,
+      output_tokens INTEGER,
+      estimated_cost_usd REAL,
+      metadata TEXT
+    )
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_api_usage_timestamp ON api_usage(timestamp)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_api_usage_provider ON api_usage(provider)`);
+
   // FTS - index filepath (collection/path), title, and content
   db.exec(`
     CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(

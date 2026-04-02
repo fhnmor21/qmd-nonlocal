@@ -15,9 +15,9 @@ This document provides a detailed, actionable task list for converting QMD from 
 - **Phase 3: Cohere Provider** - ✅ COMPLETED (3/3 tasks)
 - **Phase 4: Integration** - ✅ COMPLETED (5/5 tasks)
 - **Phase 5: Extended Providers** - ✅ COMPLETED (3/3 tasks)
-- **Phase 6: Polish** - 🔄 NOT STARTED (0/4 tasks)
+- **Phase 6: Polish** - 🔄 IN PROGRESS (3/4 tasks)
 
-**Total Progress:** 23/27 tasks (85%)
+**Total Progress:** 26/27 tasks (96%)
 
 ---
 
@@ -1811,6 +1811,8 @@ Example output:
 
 ### Task 6.1: Cost Tracking System
 
+**Status:** ✅ COMPLETED
+
 **Priority:** Medium  
 **Estimated effort:** 6 hours  
 **Files:**
@@ -1906,16 +1908,18 @@ Example output:
    ```
 
 **Acceptance Criteria:**
-- [ ] Usage tracked for all cloud API calls
-- [ ] Cost estimates are reasonably accurate
-- [ ] `qmd usage` shows clear summary
-- [ ] Can filter by date range
+- [x] Usage tracked for all cloud API calls
+- [x] Cost estimates are reasonably accurate
+- [x] `qmd usage` shows clear summary
+- [x] Can filter by date range
 
 **Dependencies:** Task 4.3
 
 ---
 
 ### Task 6.2: Error Handling & Resilience
+
+**Status:** ✅ COMPLETED
 
 **Priority:** High  
 **Estimated effort:** 5 hours  
@@ -2024,16 +2028,18 @@ Example output:
    ```
 
 **Acceptance Criteria:**
-- [ ] Retry logic works for transient errors
-- [ ] Circuit breaker opens after threshold failures
-- [ ] Circuit breaker auto-recovers after timeout
-- [ ] Rate limits trigger exponential backoff
+- [x] Retry logic works for transient errors
+- [x] Circuit breaker opens after threshold failures
+- [x] Circuit breaker auto-recovers after timeout
+- [x] Rate limits trigger exponential backoff
 
 **Dependencies:** Task 5.3
 
 ---
 
 ### Task 6.3: Documentation
+
+**Status:** ✅ COMPLETED
 
 **Priority:** High  
 **Estimated effort:** 6 hours  
@@ -2065,16 +2071,18 @@ Example output:
    - Add example provider configs
 
 **Acceptance Criteria:**
-- [ ] Docs cover all providers
-- [ ] Migration guide is clear and actionable
-- [ ] Examples are tested and work
-- [ ] Cost estimates are accurate
+- [x] Docs cover all providers
+- [x] Migration guide is clear and actionable
+- [x] Examples are tested and work
+- [x] Cost estimates are accurate
 
 **Dependencies:** Task 6.2
 
 ---
 
 ### Task 6.4: Comprehensive Testing
+
+**Status:** 🔄 IN PROGRESS
 
 **Priority:** Critical  
 **Estimated effort:** 8 hours  

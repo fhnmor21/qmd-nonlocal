@@ -104,6 +104,7 @@ import {
   loadConfig,
 } from "../collections.js";
 import { getEmbeddedQmdSkillContent, getEmbeddedQmdSkillFiles } from "../embedded-skills.js";
+import { getUsageDbPath, getUsageSummary } from "../providers/usage.js";
 
 // Enable production mode - allows using default database path
 // Tests must set INDEX_PATH or use createStore() with explicit path
@@ -356,6 +357,30 @@ async function runConfigCommand(args: string[]): Promise<void> {
       console.error(`Unknown config subcommand: ${subcommand}`);
       console.error("Use: qmd config <show|validate|test>");
       process.exit(1);
+  }
+}
+
+function showUsageSummary(args: string[]): void {
+  const from = args[0];
+  const to = args[1];
+  const summary = getUsageSummary(from, to);
+
+  console.log(`${c.bold}API Usage${c.reset}`);
+  console.log(`  DB: ${getUsageDbPath()}`);
+  if (from || to) {
+    console.log(`  Range: ${from || 'beginning'} -> ${to || 'now'}`);
+  }
+  console.log('');
+  console.log(`  Requests: ${summary.totalRequests}`);
+  console.log(`  Input tokens: ${summary.totalInputTokens}`);
+  console.log(`  Output tokens: ${summary.totalOutputTokens}`);
+  console.log(`  Estimated cost: $${summary.totalEstimatedCostUsd.toFixed(6)}`);
+
+  if (summary.byProvider.length > 0) {
+    console.log(`\n${c.bold}By Provider${c.reset}`);
+    for (const row of summary.byProvider) {
+      console.log(`  ${row.provider.padEnd(12)} requests=${String(row.requests).padStart(4)} input=${String(row.inputTokens).padStart(8)} output=${String(row.outputTokens).padStart(8)} cost=$${row.costUsd.toFixed(6)}`);
+    }
   }
 }
 
@@ -2677,6 +2702,7 @@ function showHelp(): void {
   console.log("  qmd status                    - View index + collection health");
   console.log("  qmd update [--pull]           - Re-index collections (optionally git pull first)");
   console.log("  qmd embed [-f]                - Generate/refresh vector embeddings");
+  console.log("  qmd usage [from] [to]         - Show cloud API usage and estimated costs");
   console.log("    --max-docs-per-batch <n>    - Cap docs loaded into memory per embedding batch");
   console.log("    --max-batch-mb <n>          - Cap UTF-8 MB loaded into memory per embedding batch");
   console.log("  qmd cleanup                   - Clear caches, vacuum DB");
@@ -3056,6 +3082,10 @@ if (isMain) {
 
     case "config":
       await runConfigCommand(cli.args);
+      break;
+
+    case "usage":
+      showUsageSummary(cli.args);
       break;
 
     case "update":

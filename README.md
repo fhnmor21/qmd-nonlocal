@@ -8,6 +8,11 @@ QMD combines BM25 full-text search, vector semantic search, and LLM re-rankingâ€
 
 You can read more about QMD's progress in the [CHANGELOG](CHANGELOG.md).
 
+Provider configuration docs:
+
+- [Providers](docs/PROVIDERS.md)
+- [Migration Guide](docs/MIGRATION.md)
+
 ## Quick Start
 
 ```sh
@@ -32,6 +37,13 @@ qmd context add qmd://docs "Work documentation"
 
 # Generate embeddings for semantic search
 qmd embed
+
+# Validate provider config / connectivity
+qmd config validate
+qmd config test
+
+# Inspect cloud API usage and estimated cost
+qmd usage
 
 # Search across everything
 qmd search "project timeline"           # Fast keyword search

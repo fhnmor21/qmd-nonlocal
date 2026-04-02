@@ -25,6 +25,8 @@ import {
   ProviderError,
   RateLimitError,
 } from './base.js';
+import { CircuitBreaker, withRetry } from './resilience.js';
+import { estimateCost, trackUsage } from './usage.js';
 
 type CohereLikeClient = {
   embed: (...args: any[]) => Promise<any>;
@@ -42,6 +44,7 @@ export class CohereProvider implements LLMProvider {
   private lastError?: Date;
   private errorCount = 0;
   private latencies: number[] = [];
+  private breaker = new CircuitBreaker();
 
   constructor(config: CohereProviderConfig, client?: CohereLikeClient) {
     if (!config.apiKey) {
@@ -80,12 +83,19 @@ export class CohereProvider implements LLMProvider {
     const model = (options as { model?: string } | undefined)?.model || this.config.model;
 
     try {
-      const response = await this.client.embed({
-        texts: input,
-        model,
-        inputType,
-        embeddingTypes: ['float'],
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.client.embed({
+            texts: input,
+            model,
+            inputType,
+            embeddingTypes: ['float'],
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       const embeddings = this.extractEmbeddings(response);
       if (embeddings.length !== input.length) {
@@ -97,10 +107,21 @@ export class CohereProvider implements LLMProvider {
 
       this.trackTiming(startTime, true);
 
+      const usage = this.buildUsage(startTime, response);
+      trackUsage({
+        provider: 'cohere',
+        role: 'embedding',
+        model,
+        operation: 'embed',
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        estimatedCostUsd: estimateCost('cohere', model, usage.inputTokens || 0, usage.outputTokens || 0),
+      });
+
       return {
         embeddings,
         model,
-        usage: this.buildUsage(startTime, response),
+        usage,
       };
     } catch (error) {
       this.trackTiming(startTime, false);
@@ -118,21 +139,39 @@ export class CohereProvider implements LLMProvider {
     const model = (options?.extra?.model as string | undefined) || this.config.model;
 
     try {
-      const response = await this.client.chat({
-        model,
-        message: prompt,
-        maxTokens: options?.maxTokens,
-        temperature: options?.temperature,
-        p: options?.topP,
-        stopSequences: options?.stopSequences,
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.client.chat({
+            model,
+            message: prompt,
+            maxTokens: options?.maxTokens,
+            temperature: options?.temperature,
+            p: options?.topP,
+            stopSequences: options?.stopSequences,
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       this.trackTiming(startTime, true);
+
+      const usage = this.buildUsage(startTime, response);
+      trackUsage({
+        provider: 'cohere',
+        role: 'generation',
+        model,
+        operation: 'generate',
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        estimatedCostUsd: estimateCost('cohere', model, usage.inputTokens || 0, usage.outputTokens || 0),
+      });
 
       return {
         text: response.text || '',
         model,
-        usage: this.buildUsage(startTime, response),
+        usage,
         finishReason: response.finishReason,
       };
     } catch (error) {
@@ -153,13 +192,20 @@ export class CohereProvider implements LLMProvider {
     const topN = options?.topK || items.length;
 
     try {
-      const response = await this.client.rerank({
-        query,
-        documents: items.map((item) => ({ text: item.text })),
-        model,
-        topN,
-        returnDocuments: false,
-      });
+      const response = await this.breaker.execute(() =>
+        withRetry(
+          () => this.client.rerank({
+            query,
+            documents: items.map((item) => ({ text: item.text })),
+            model,
+            topN,
+            returnDocuments: false,
+          }),
+          {
+            maxRetries: this.config.maxRetries,
+          }
+        )
+      );
 
       let results = (response.results || []).map((result: any) => {
         const source = items[result.index] || { id: '', text: '' };
@@ -180,10 +226,21 @@ export class CohereProvider implements LLMProvider {
 
       this.trackTiming(startTime, true);
 
+      const usage = this.buildUsage(startTime, response);
+      trackUsage({
+        provider: 'cohere',
+        role: 'reranking',
+        model,
+        operation: 'rerank',
+        inputTokens: usage.inputTokens,
+        outputTokens: usage.outputTokens,
+        estimatedCostUsd: estimateCost('cohere', model, usage.inputTokens || 0, usage.outputTokens || 0),
+      });
+
       return {
         results,
         model,
-        usage: this.buildUsage(startTime, response),
+        usage,
       };
     } catch (error) {
       this.trackTiming(startTime, false);

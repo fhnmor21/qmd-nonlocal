@@ -96,9 +96,9 @@ describe('VoyageProvider', () => {
   });
 
   test('maps rate limit response', async () => {
-    const mockFetch = vi.fn().mockResolvedValue(
-      jsonResponse({ error: { message: 'Too many requests' } }, 429)
-    );
+    const mockFetch = vi
+      .fn()
+      .mockImplementation(() => jsonResponse({ error: { message: 'Too many requests' } }, 429));
 
     const provider = new VoyageProvider(
       {
