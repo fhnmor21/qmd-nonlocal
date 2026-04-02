@@ -23,10 +23,16 @@ import {
   getDefaultLlamaCpp,
   formatQueryForEmbedding,
   formatDocForEmbedding,
-  withLLMSessionForLlm,
   type RerankDocument,
   type ILLMSession,
 } from "./llm.js";
+import type { LLMProvider, ModelRole } from "./providers/base.js";
+import { getModelForRole, getProviderForRole } from "./provider-init.js";
+import {
+  buildQueryExpansionPrompt,
+  filterExpansionsByRelevance,
+  parseQueryExpansion,
+} from "./providers/prompts/query-expansion.js";
 import type {
   NamedCollection,
   Collection,
@@ -58,12 +64,40 @@ export const CHUNK_OVERLAP_CHARS = CHUNK_OVERLAP_TOKENS * 4;  // 540 chars
 export const CHUNK_WINDOW_TOKENS = 200;
 export const CHUNK_WINDOW_CHARS = CHUNK_WINDOW_TOKENS * 4;  // 800 chars
 
-/**
- * Get the LlamaCpp instance for a store — prefers the store's own instance,
- * falls back to the global singleton.
- */
+type LLMOverride = LlamaCpp | LLMProvider;
+
 function getLlm(store: Store): LlamaCpp {
   return store.llm ?? getDefaultLlamaCpp();
+}
+
+function isProvider(override: LLMOverride): override is LLMProvider {
+  return (override as LLMProvider).getCapabilities !== undefined;
+}
+
+async function getProviderForStoreRole(role: ModelRole): Promise<{ provider: LLMProvider; model?: string }> {
+  const provider = await getProviderForRole(role);
+  const model = await getModelForRole(role);
+  return { provider, model };
+}
+
+function formatEmbeddingInput(
+  text: string,
+  isQuery: boolean,
+  model: string,
+  providerType: string,
+  title?: string,
+): string {
+  if (providerType === "llamacpp") {
+    return isQuery
+      ? formatQueryForEmbedding(text, model)
+      : formatDocForEmbedding(text, title, model);
+  }
+
+  if (!isQuery && title) {
+    return `${title}\n\n${text}`;
+  }
+
+  return text;
 }
 
 // =============================================================================
@@ -1382,14 +1416,15 @@ function getEmbeddingDocsForBatch(db: Database, batch: PendingEmbeddingDoc[]): E
 /**
  * Generate vector embeddings for documents that need them.
  * Pure function — no console output, no db lifecycle management.
- * Uses the store's LlamaCpp instance if set, otherwise the global singleton.
+ * Uses the configured embedding provider for embedding generation.
  */
 export async function generateEmbeddings(
   store: Store,
   options?: EmbedOptions
 ): Promise<EmbedResult> {
   const db = store.db;
-  const model = options?.model ?? DEFAULT_EMBED_MODEL;
+  const { provider, model: configuredModel } = await getProviderForStoreRole("embedding");
+  const model = options?.model ?? configuredModel ?? DEFAULT_EMBED_MODEL;
   const now = new Date().toISOString();
   const { maxDocsPerBatch, maxBatchBytes } = resolveEmbedOptions(options);
   const encoder = new TextEncoder();
@@ -1406,161 +1441,155 @@ export async function generateEmbeddings(
   const totalBytes = docsToEmbed.reduce((sum, doc) => sum + Math.max(0, doc.bytes), 0);
   const totalDocs = docsToEmbed.length;
   const startTime = Date.now();
+  const legacyLlama = provider.type === "llamacpp" && store.llm ? store.llm : null;
 
-  // Use store's LlamaCpp or global singleton, wrapped in a session
-  const llm = getLlm(store);
+  if (!legacyLlama) {
+    await provider.initialize();
+  }
 
-  // Create a session manager for this llm instance
-  const result = await withLLMSessionForLlm(llm, async (session) => {
-    let chunksEmbedded = 0;
-    let errors = 0;
-    let bytesProcessed = 0;
-    let totalChunks = 0;
-    let vectorTableInitialized = false;
-    const BATCH_SIZE = 32;
-    const batches = buildEmbeddingBatches(docsToEmbed, maxDocsPerBatch, maxBatchBytes);
+  let chunksEmbedded = 0;
+  let errors = 0;
+  let bytesProcessed = 0;
+  let totalChunks = 0;
+  let vectorTableInitialized = false;
+  const BATCH_SIZE = 32;
+  const batches = buildEmbeddingBatches(docsToEmbed, maxDocsPerBatch, maxBatchBytes);
 
-    for (const batchMeta of batches) {
-      // Abort early if session has been invalidated
-      if (!session.isValid) {
-        console.warn(`⚠ Session expired — skipping remaining document batches`);
+  for (const batchMeta of batches) {
+    const batchDocs = getEmbeddingDocsForBatch(db, batchMeta);
+    const batchChunks: ChunkItem[] = [];
+    const batchBytes = batchMeta.reduce((sum, doc) => sum + Math.max(0, doc.bytes), 0);
+
+    for (const doc of batchDocs) {
+      if (!doc.body.trim()) continue;
+
+      const title = extractTitle(doc.body, doc.path);
+      const chunks = await chunkDocumentByTokens(
+        doc.body,
+        undefined, undefined, undefined,
+        doc.path,
+        options?.chunkStrategy,
+      );
+
+      for (let seq = 0; seq < chunks.length; seq++) {
+        batchChunks.push({
+          hash: doc.hash,
+          title,
+          text: chunks[seq]!.text,
+          seq,
+          pos: chunks[seq]!.pos,
+          tokens: chunks[seq]!.tokens,
+          bytes: encoder.encode(chunks[seq]!.text).length,
+        });
+      }
+    }
+
+    totalChunks += batchChunks.length;
+
+    if (batchChunks.length === 0) {
+      bytesProcessed += batchBytes;
+      options?.onProgress?.({ chunksEmbedded, totalChunks, bytesProcessed, totalBytes, errors });
+      continue;
+    }
+
+    if (!vectorTableInitialized) {
+      const firstChunk = batchChunks[0]!;
+      const firstText = formatEmbeddingInput(
+        firstChunk.text,
+        false,
+        model,
+        provider.type,
+        firstChunk.title,
+      );
+      const firstEmbedding = legacyLlama
+        ? (await legacyLlama.embed(firstText))?.embedding
+        : (await provider.embed(firstText, { inputType: "document" })).embeddings[0];
+      if (!firstEmbedding) {
+        throw new Error("Failed to get embedding dimensions from first chunk");
+      }
+      store.ensureVecTable(firstEmbedding.length);
+      vectorTableInitialized = true;
+    }
+
+    const totalBatchChunkBytes = batchChunks.reduce((sum, chunk) => sum + chunk.bytes, 0);
+    let batchChunkBytesProcessed = 0;
+
+    for (let batchStart = 0; batchStart < batchChunks.length; batchStart += BATCH_SIZE) {
+      const processed = chunksEmbedded + errors;
+      if (processed >= BATCH_SIZE && errors > processed * 0.8) {
+        const remaining = batchChunks.length - batchStart;
+        errors += remaining;
+        console.warn(`⚠ Error rate too high (${errors}/${processed}) — aborting embedding`);
         break;
       }
 
-      const batchDocs = getEmbeddingDocsForBatch(db, batchMeta);
-      const batchChunks: ChunkItem[] = [];
-      const batchBytes = batchMeta.reduce((sum, doc) => sum + Math.max(0, doc.bytes), 0);
+      const batchEnd = Math.min(batchStart + BATCH_SIZE, batchChunks.length);
+      const chunkBatch = batchChunks.slice(batchStart, batchEnd);
+      const texts = chunkBatch.map((chunk) =>
+        formatEmbeddingInput(chunk.text, false, model, provider.type, chunk.title)
+      );
 
-      for (const doc of batchDocs) {
-        if (!doc.body.trim()) continue;
+      try {
+        const legacyEmbedded = legacyLlama
+          ? await legacyLlama.embedBatch(texts)
+          : null;
+        const providerEmbedded = legacyLlama
+          ? null
+          : await provider.embed(texts, { inputType: "document" });
 
-        const title = extractTitle(doc.body, doc.path);
-        const chunks = await chunkDocumentByTokens(
-          doc.body,
-          undefined, undefined, undefined,
-          doc.path,
-          options?.chunkStrategy,
-          session.signal,
-        );
-
-        for (let seq = 0; seq < chunks.length; seq++) {
-          batchChunks.push({
-            hash: doc.hash,
-            title,
-            text: chunks[seq]!.text,
-            seq,
-            pos: chunks[seq]!.pos,
-            tokens: chunks[seq]!.tokens,
-            bytes: encoder.encode(chunks[seq]!.text).length,
-          });
+        for (let i = 0; i < chunkBatch.length; i++) {
+          const chunk = chunkBatch[i]!;
+          const embedding = legacyLlama
+            ? legacyEmbedded?.[i]?.embedding
+            : providerEmbedded?.embeddings[i];
+          if (embedding) {
+            insertEmbedding(db, chunk.hash, chunk.seq, chunk.pos, new Float32Array(embedding), model, now);
+            chunksEmbedded++;
+          } else {
+            errors++;
+          }
+          batchChunkBytesProcessed += chunk.bytes;
         }
-      }
-
-      totalChunks += batchChunks.length;
-
-      if (batchChunks.length === 0) {
-        bytesProcessed += batchBytes;
-        options?.onProgress?.({ chunksEmbedded, totalChunks, bytesProcessed, totalBytes, errors });
-        continue;
-      }
-
-      if (!vectorTableInitialized) {
-        const firstChunk = batchChunks[0]!;
-        const firstText = formatDocForEmbedding(firstChunk.text, firstChunk.title);
-        const firstResult = await session.embed(firstText);
-        if (!firstResult) {
-          throw new Error("Failed to get embedding dimensions from first chunk");
-        }
-        store.ensureVecTable(firstResult.embedding.length);
-        vectorTableInitialized = true;
-      }
-
-      const totalBatchChunkBytes = batchChunks.reduce((sum, chunk) => sum + chunk.bytes, 0);
-      let batchChunkBytesProcessed = 0;
-
-      for (let batchStart = 0; batchStart < batchChunks.length; batchStart += BATCH_SIZE) {
-        // Abort early if session has been invalidated (e.g. max duration exceeded)
-        if (!session.isValid) {
-          const remaining = batchChunks.length - batchStart;
-          errors += remaining;
-          console.warn(`⚠ Session expired — skipping ${remaining} remaining chunks`);
-          break;
-        }
-
-        // Abort early if error rate is too high (>80% of processed chunks failed)
-        const processed = chunksEmbedded + errors;
-        if (processed >= BATCH_SIZE && errors > processed * 0.8) {
-          const remaining = batchChunks.length - batchStart;
-          errors += remaining;
-          console.warn(`⚠ Error rate too high (${errors}/${processed}) — aborting embedding`);
-          break;
-        }
-
-        const batchEnd = Math.min(batchStart + BATCH_SIZE, batchChunks.length);
-        const chunkBatch = batchChunks.slice(batchStart, batchEnd);
-        const texts = chunkBatch.map(chunk => formatDocForEmbedding(chunk.text, chunk.title));
-
-        try {
-          const embeddings = await session.embedBatch(texts);
-          for (let i = 0; i < chunkBatch.length; i++) {
-            const chunk = chunkBatch[i]!;
-            const embedding = embeddings[i];
+      } catch {
+        for (const chunk of chunkBatch) {
+          try {
+            const text = formatEmbeddingInput(chunk.text, false, model, provider.type, chunk.title);
+            const embedding = legacyLlama
+              ? (await legacyLlama.embed(text))?.embedding
+              : (await provider.embed(text, { inputType: "document" })).embeddings[0];
             if (embedding) {
-              insertEmbedding(db, chunk.hash, chunk.seq, chunk.pos, new Float32Array(embedding.embedding), model, now);
+              insertEmbedding(db, chunk.hash, chunk.seq, chunk.pos, new Float32Array(embedding), model, now);
               chunksEmbedded++;
             } else {
               errors++;
             }
-            batchChunkBytesProcessed += chunk.bytes;
+          } catch {
+            errors++;
           }
-        } catch {
-          // Batch failed — try individual embeddings as fallback
-          // But skip if session is already invalid (avoids N doomed retries)
-          if (!session.isValid) {
-            errors += chunkBatch.length;
-            batchChunkBytesProcessed += chunkBatch.reduce((sum, c) => sum + c.bytes, 0);
-          } else {
-            for (const chunk of chunkBatch) {
-              try {
-                const text = formatDocForEmbedding(chunk.text, chunk.title);
-                const result = await session.embed(text);
-                if (result) {
-                  insertEmbedding(db, chunk.hash, chunk.seq, chunk.pos, new Float32Array(result.embedding), model, now);
-                  chunksEmbedded++;
-                } else {
-                  errors++;
-                }
-              } catch {
-                errors++;
-              }
-              batchChunkBytesProcessed += chunk.bytes;
-            }
-          }
+          batchChunkBytesProcessed += chunk.bytes;
         }
-
-        const proportionalBytes = totalBatchChunkBytes === 0
-          ? batchBytes
-          : Math.min(batchBytes, Math.round((batchChunkBytesProcessed / totalBatchChunkBytes) * batchBytes));
-        options?.onProgress?.({
-          chunksEmbedded,
-          totalChunks,
-          bytesProcessed: bytesProcessed + proportionalBytes,
-          totalBytes,
-          errors,
-        });
       }
 
-      bytesProcessed += batchBytes;
-      options?.onProgress?.({ chunksEmbedded, totalChunks, bytesProcessed, totalBytes, errors });
+      const proportionalBytes = totalBatchChunkBytes === 0
+        ? batchBytes
+        : Math.min(batchBytes, Math.round((batchChunkBytesProcessed / totalBatchChunkBytes) * batchBytes));
+      options?.onProgress?.({
+        chunksEmbedded,
+        totalChunks,
+        bytesProcessed: bytesProcessed + proportionalBytes,
+        totalBytes,
+        errors,
+      });
     }
 
-    return { chunksEmbedded, errors };
-  }, { maxDuration: 30 * 60 * 1000, name: 'generateEmbeddings' });
+    bytesProcessed += batchBytes;
+    options?.onProgress?.({ chunksEmbedded, totalChunks, bytesProcessed, totalBytes, errors });
+  }
 
   return {
     docsProcessed: totalDocs,
-    chunksEmbedded: result.chunksEmbedded,
-    errors: result.errors,
+    chunksEmbedded,
+    errors,
     durationMs: Date.now() - startTime,
   };
 }
@@ -3077,13 +3106,41 @@ export async function searchVec(db: Database, query: string, model: string, limi
 // Embeddings
 // =============================================================================
 
-async function getEmbedding(text: string, model: string, isQuery: boolean, session?: ILLMSession, llmOverride?: LlamaCpp): Promise<number[] | null> {
-  // Format text using the appropriate prompt template
-  const formattedText = isQuery ? formatQueryForEmbedding(text, model) : formatDocForEmbedding(text, undefined, model);
-  const result = session
-    ? await session.embed(formattedText, { model, isQuery })
-    : await (llmOverride ?? getDefaultLlamaCpp()).embed(formattedText, { model, isQuery });
-  return result?.embedding || null;
+async function getEmbedding(
+  text: string,
+  model: string,
+  isQuery: boolean,
+  session?: ILLMSession,
+  llmOverride?: LLMOverride
+): Promise<number[] | null> {
+  if (session) {
+    const formattedText = formatEmbeddingInput(text, isQuery, model, "llamacpp");
+    const result = await session.embed(formattedText, { model, isQuery });
+    return result?.embedding || null;
+  }
+
+  if (llmOverride) {
+    if (isProvider(llmOverride)) {
+      await llmOverride.initialize();
+      const formattedText = formatEmbeddingInput(text, isQuery, model, llmOverride.type);
+      const embedded = await llmOverride.embed(formattedText, {
+        inputType: isQuery ? "query" : "document",
+      });
+      return embedded.embeddings[0] || null;
+    }
+    const formattedText = formatEmbeddingInput(text, isQuery, model, "llamacpp");
+    const result = await llmOverride.embed(formattedText, { model, isQuery });
+    return result?.embedding || null;
+  }
+
+  const { provider, model: configuredModel } = await getProviderForStoreRole("embedding");
+  const effectiveModel = configuredModel ?? model;
+  const formattedText = formatEmbeddingInput(text, isQuery, effectiveModel, provider.type);
+  await provider.initialize();
+  const embedded = await provider.embed(formattedText, {
+    inputType: isQuery ? "query" : "document",
+  });
+  return embedded.embeddings[0] || null;
 }
 
 /**
@@ -3146,9 +3203,24 @@ export function insertEmbedding(
 // Query expansion
 // =============================================================================
 
-export async function expandQuery(query: string, model: string = DEFAULT_QUERY_MODEL, db: Database, intent?: string, llmOverride?: LlamaCpp): Promise<ExpandedQuery[]> {
+export async function expandQuery(
+  query: string,
+  model: string = DEFAULT_QUERY_MODEL,
+  db: Database,
+  intent?: string,
+  llmOverride?: LLMOverride
+): Promise<ExpandedQuery[]> {
+  const providerType = llmOverride
+    ? (isProvider(llmOverride) ? llmOverride.type : "llamacpp")
+    : (await getProviderForStoreRole("generation")).provider.type;
+
   // Check cache first — stored as JSON preserving types
-  const cacheKey = getCacheKey("expandQuery", { query, model, ...(intent && { intent }) });
+  const cacheKey = getCacheKey("expandQuery", {
+    provider: providerType,
+    query,
+    model,
+    ...(intent && { intent }),
+  });
   const cached = getCachedResult(db, cacheKey);
   if (cached) {
     try {
@@ -3164,15 +3236,36 @@ export async function expandQuery(query: string, model: string = DEFAULT_QUERY_M
     }
   }
 
-  const llm = llmOverride ?? getDefaultLlamaCpp();
-  // Note: LlamaCpp uses hardcoded model, model parameter is ignored
-  const results = await llm.expandQuery(query, { intent });
+  let expanded: ExpandedQuery[] = [];
 
-  // Map Queryable[] → ExpandedQuery[] (same shape, decoupled from llm.ts internals).
-  // Filter out entries that duplicate the original query text.
-  const expanded: ExpandedQuery[] = results
-    .filter(r => r.text !== query)
-    .map(r => ({ type: r.type, query: r.text }));
+  if (llmOverride && !isProvider(llmOverride)) {
+    const results = await llmOverride.expandQuery(query, { intent });
+    expanded = results
+      .filter((r) => r.text !== query)
+      .map((r) => ({ type: r.type, query: r.text }));
+  } else if (!llmOverride && providerType === "llamacpp") {
+    const llm = getDefaultLlamaCpp();
+    const results = await llm.expandQuery(query, { intent });
+    expanded = results
+      .filter((r) => r.text !== query)
+      .map((r) => ({ type: r.type, query: r.text }));
+  } else {
+    const provider = llmOverride && isProvider(llmOverride)
+      ? llmOverride
+      : (await getProviderForStoreRole("generation")).provider;
+    await provider.initialize();
+
+    const generation = await provider.generate(
+      buildQueryExpansionPrompt(query, { intent }),
+      {
+        temperature: 0.4,
+      }
+    );
+
+    expanded = filterExpansionsByRelevance(query, parseQueryExpansion(generation.text))
+      .filter((r) => r.text !== query)
+      .map((r) => ({ type: r.type, query: r.text }));
+  }
 
   if (expanded.length > 0) {
     setCachedResult(db, cacheKey, JSON.stringify(expanded));
@@ -3185,9 +3278,20 @@ export async function expandQuery(query: string, model: string = DEFAULT_QUERY_M
 // Reranking
 // =============================================================================
 
-export async function rerank(query: string, documents: { file: string; text: string }[], model: string = DEFAULT_RERANK_MODEL, db: Database, intent?: string, llmOverride?: LlamaCpp): Promise<{ file: string; score: number }[]> {
+export async function rerank(
+  query: string,
+  documents: { file: string; text: string }[],
+  model: string = DEFAULT_RERANK_MODEL,
+  db: Database,
+  intent?: string,
+  llmOverride?: LLMOverride
+): Promise<{ file: string; score: number }[]> {
   // Prepend intent to rerank query so the reranker scores with domain context
   const rerankQuery = intent ? `${intent}\n\n${query}` : query;
+
+  const providerType = llmOverride
+    ? (isProvider(llmOverride) ? llmOverride.type : "llamacpp")
+    : (await getProviderForStoreRole("reranking")).provider.type;
 
   const cachedResults: Map<string, number> = new Map();
   const uncachedDocsByChunk: Map<string, RerankDocument> = new Map();
@@ -3198,7 +3302,12 @@ export async function rerank(query: string, documents: { file: string; text: str
   // File path is excluded from the new cache key because the reranker score
   // depends on the chunk content, not where it came from.
   for (const doc of documents) {
-    const cacheKey = getCacheKey("rerank", { query: rerankQuery, model, chunk: doc.text });
+    const cacheKey = getCacheKey("rerank", {
+      provider: providerType,
+      query: rerankQuery,
+      model,
+      chunk: doc.text,
+    });
     const legacyCacheKey = getCacheKey("rerank", { query, file: doc.file, model, chunk: doc.text });
     const cached = getCachedResult(db, cacheKey) ?? getCachedResult(db, legacyCacheKey);
     if (cached !== null) {
@@ -3208,17 +3317,44 @@ export async function rerank(query: string, documents: { file: string; text: str
     }
   }
 
-  // Rerank uncached documents using LlamaCpp
+  // Rerank uncached documents using configured reranking provider
   if (uncachedDocsByChunk.size > 0) {
-    const llm = llmOverride ?? getDefaultLlamaCpp();
     const uncachedDocs = [...uncachedDocsByChunk.values()];
-    const rerankResult = await llm.rerank(rerankQuery, uncachedDocs, { model });
+    let rerankResult: { results: Array<{ file: string; score: number; index: number }> };
+
+    if (llmOverride && !isProvider(llmOverride)) {
+      rerankResult = await llmOverride.rerank(rerankQuery, uncachedDocs, { model });
+    } else if (!llmOverride && providerType === "llamacpp") {
+      const llm = getDefaultLlamaCpp();
+      rerankResult = await llm.rerank(rerankQuery, uncachedDocs, { model });
+    } else {
+      const provider = llmOverride && isProvider(llmOverride)
+        ? llmOverride
+        : (await getProviderForStoreRole("reranking")).provider;
+      await provider.initialize();
+      const providerResult = await provider.rerank(
+        rerankQuery,
+        uncachedDocs.map((doc) => ({ id: doc.file, text: doc.text })),
+      );
+      rerankResult = {
+        results: providerResult.results.map((result) => ({
+          file: result.id,
+          score: result.score,
+          index: result.index,
+        })),
+      };
+    }
 
     // Cache results by chunk text so identical chunks across files are scored once.
     const textByFile = new Map(uncachedDocs.map(d => [d.file, d.text]));
     for (const result of rerankResult.results) {
       const chunk = textByFile.get(result.file) || "";
-      const cacheKey = getCacheKey("rerank", { query: rerankQuery, model, chunk });
+      const cacheKey = getCacheKey("rerank", {
+        provider: providerType,
+        query: rerankQuery,
+        model,
+        chunk,
+      });
       setCachedResult(db, cacheKey, result.score.toString());
       cachedResults.set(chunk, result.score);
     }
@@ -3978,20 +4114,34 @@ export async function hybridQuery(
     }
 
     // Batch embed all vector queries in a single call
-    const llm = getLlm(store);
-    const textsToEmbed = vecQueries.map(q => formatQueryForEmbedding(q.text));
+    const embeddingProvider = await getProviderForRole("embedding");
+    const embeddingModel = (await getModelForRole("embedding")) ?? DEFAULT_EMBED_MODEL;
+    const useLegacyLlama = embeddingProvider.type === "llamacpp";
+    if (!useLegacyLlama) {
+      await embeddingProvider.initialize();
+    }
+    const textsToEmbed = vecQueries.map((q) =>
+      formatEmbeddingInput(q.text, true, embeddingModel, useLegacyLlama ? "llamacpp" : embeddingProvider.type)
+    );
     hooks?.onEmbedStart?.(textsToEmbed.length);
     const embedStart = Date.now();
-    const embeddings = await llm.embedBatch(textsToEmbed);
+    const legacyEmbedded = useLegacyLlama
+      ? await getLlm(store).embedBatch(textsToEmbed)
+      : null;
+    const providerEmbedded = useLegacyLlama
+      ? null
+      : await embeddingProvider.embed(textsToEmbed, { inputType: "query" });
     hooks?.onEmbedDone?.(Date.now() - embedStart);
 
     // Run sqlite-vec lookups with pre-computed embeddings
     for (let i = 0; i < vecQueries.length; i++) {
-      const embedding = embeddings[i]?.embedding;
+      const embedding = useLegacyLlama
+        ? legacyEmbedded?.[i]?.embedding
+        : providerEmbedded?.embeddings[i];
       if (!embedding) continue;
 
-      const vecResults = await store.searchVec(
-        vecQueries[i]!.text, DEFAULT_EMBED_MODEL, 20, collection,
+          const vecResults = await store.searchVec(
+        vecQueries[i]!.text, embeddingModel, 20, collection,
         undefined, embedding
       );
       if (vecResults.length > 0) {
@@ -4222,9 +4372,10 @@ export async function vectorSearchQuery(
 
   // Run original + vec/hyde expanded through vector, sequentially — concurrent embed() hangs
   const queryTexts = [query, ...vecExpanded.map(q => q.query)];
+  const embeddingModel = (await getModelForRole("embedding")) ?? DEFAULT_EMBED_MODEL;
   const allResults = new Map<string, VectorSearchResult>();
   for (const q of queryTexts) {
-    const vecResults = await store.searchVec(q, DEFAULT_EMBED_MODEL, limit, collection);
+    const vecResults = await store.searchVec(q, embeddingModel, limit, collection);
     for (const r of vecResults) {
       const existing = allResults.get(r.filepath);
       if (!existing || r.score > existing.score) {
@@ -4361,20 +4512,34 @@ export async function structuredSearch(
         s.type === 'vec' || s.type === 'hyde'
     );
     if (vecSearches.length > 0) {
-      const llm = getLlm(store);
-      const textsToEmbed = vecSearches.map(s => formatQueryForEmbedding(s.query));
+      const embeddingProvider = await getProviderForRole("embedding");
+      const embeddingModel = (await getModelForRole("embedding")) ?? DEFAULT_EMBED_MODEL;
+      const useLegacyLlama = embeddingProvider.type === "llamacpp";
+      if (!useLegacyLlama) {
+        await embeddingProvider.initialize();
+      }
+      const textsToEmbed = vecSearches.map((s) =>
+        formatEmbeddingInput(s.query, true, embeddingModel, useLegacyLlama ? "llamacpp" : embeddingProvider.type)
+      );
       hooks?.onEmbedStart?.(textsToEmbed.length);
       const embedStart = Date.now();
-      const embeddings = await llm.embedBatch(textsToEmbed);
+      const legacyEmbedded = useLegacyLlama
+        ? await getLlm(store).embedBatch(textsToEmbed)
+        : null;
+      const providerEmbedded = useLegacyLlama
+        ? null
+        : await embeddingProvider.embed(textsToEmbed, { inputType: "query" });
       hooks?.onEmbedDone?.(Date.now() - embedStart);
 
       for (let i = 0; i < vecSearches.length; i++) {
-        const embedding = embeddings[i]?.embedding;
+        const embedding = useLegacyLlama
+          ? legacyEmbedded?.[i]?.embedding
+          : providerEmbedded?.embeddings[i];
         if (!embedding) continue;
 
         for (const coll of collectionList) {
           const vecResults = await store.searchVec(
-            vecSearches[i]!.query, DEFAULT_EMBED_MODEL, 20, coll,
+            vecSearches[i]!.query, embeddingModel, 20, coll,
             undefined, embedding
           );
           if (vecResults.length > 0) {

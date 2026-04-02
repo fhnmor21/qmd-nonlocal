@@ -21,6 +21,7 @@ import {
   checkMissingApiKeys,
 } from './config.js';
 import type { ProviderConfigFile } from './config-schema.js';
+import type { LLMProvider, ModelRole } from './providers/base.js';
 
 // ============================================================================
 // Provider Registration
@@ -162,6 +163,22 @@ export async function getOrInitializeFactory(): Promise<ProviderFactory> {
   }
 
   return initializeDefaultProviders();
+}
+
+/**
+ * Get provider for a specific model role.
+ */
+export async function getProviderForRole(role: ModelRole): Promise<LLMProvider> {
+  const factory = await getOrInitializeFactory();
+  return factory.getProvider(role);
+}
+
+/**
+ * Get configured model name for a role.
+ */
+export async function getModelForRole(role: ModelRole): Promise<string | undefined> {
+  const factory = await getOrInitializeFactory();
+  return factory.getConfigSummary()[role].model;
 }
 
 // ============================================================================

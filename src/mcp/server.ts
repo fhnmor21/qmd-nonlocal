@@ -26,6 +26,7 @@ import {
   type ExpandedQuery,
   type IndexStatus,
 } from "../index.js";
+import { getProviderConfigStatus } from "../provider-init.js";
 
 // =============================================================================
 // Types for structured content
@@ -487,6 +488,23 @@ Intent-aware lex (C++ performance, not sports):
   // ---------------------------------------------------------------------------
 
   server.registerTool(
+    "providers",
+    {
+      title: "Provider Configuration",
+      description: "Get active LLM provider configuration for embedding, reranking, and generation roles.",
+      annotations: { readOnlyHint: true, openWorldHint: false },
+      inputSchema: {},
+    },
+    async () => {
+      const status = await getProviderConfigStatus();
+      return {
+        content: [{ type: "text", text: JSON.stringify(status.providers, null, 2) }],
+        structuredContent: status.providers,
+      };
+    }
+  );
+
+  server.registerTool(
     "status",
     {
       title: "Index Status",
@@ -524,6 +542,8 @@ Intent-aware lex (C++ performance, not sports):
 // =============================================================================
 
 export async function startMcpServer(): Promise<void> {
+  const providerStatus = await getProviderConfigStatus();
+  console.error("[MCP] Loaded provider config:", JSON.stringify(providerStatus.providers));
   const store = await createStore({ dbPath: getDefaultDbPath() });
   const server = await createMcpServer(store);
   const transport = new StdioServerTransport();
@@ -545,6 +565,10 @@ export type HttpServerHandle = {
  * Binds to localhost only. Returns a handle for shutdown and port discovery.
  */
 export async function startMcpHttpServer(port: number, options?: { quiet?: boolean }): Promise<HttpServerHandle> {
+  const providerStatus = await getProviderConfigStatus();
+  if (!(options?.quiet)) {
+    console.error("[MCP] Loaded provider config:", JSON.stringify(providerStatus.providers));
+  }
   const store = await createStore({ dbPath: getDefaultDbPath() });
 
   // Pre-fetch default collection names for REST endpoint

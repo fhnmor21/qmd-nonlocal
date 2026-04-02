@@ -1555,3 +1555,21 @@ export async function disposeDefaultLlamaCpp(): Promise<void> {
     defaultLlamaCpp = null;
   }
 }
+
+export type { LLMProvider, ProviderConfig, ModelRole } from "./providers/base.js";
+
+/**
+ * Backward-compatible provider accessor for migration use.
+ */
+export async function getProviderForRole(role: import("./providers/base.js").ModelRole) {
+  const { getProviderForRole: getProvider } = await import("./provider-init.js");
+  return getProvider(role);
+}
+
+/**
+ * Get configured model name for a role.
+ */
+export async function getModelForRole(role: import("./providers/base.js").ModelRole) {
+  const { getModelForRole: getModel } = await import("./provider-init.js");
+  return getModel(role);
+}

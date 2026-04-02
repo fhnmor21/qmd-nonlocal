@@ -77,7 +77,12 @@ import {
   type ReindexResult,
   type ChunkStrategy,
 } from "../store.js";
-import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, withLLMSession, pullModels, DEFAULT_EMBED_MODEL_URI, DEFAULT_GENERATE_MODEL_URI, DEFAULT_RERANK_MODEL_URI, DEFAULT_MODEL_CACHE_DIR } from "../llm.js";
+import { disposeDefaultLlamaCpp, getDefaultLlamaCpp, withLLMSession, pullModels, DEFAULT_MODEL_CACHE_DIR } from "../llm.js";
+import {
+  getOrInitializeFactory,
+  getProviderConfigStatus,
+  initializeProviders,
+} from "../provider-init.js";
 import {
   formatSearchResults,
   formatDocuments,
@@ -301,6 +306,59 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
 }
 
+async function testProviderConnectivity(): Promise<void> {
+  const factory = await getOrInitializeFactory();
+  const health = await factory.checkHealth();
+
+  console.log(`${c.bold}Provider Connectivity${c.reset}`);
+  for (const role of ["embedding", "reranking", "generation"] as const) {
+    const status = health[role];
+    const prefix = status.healthy ? `${c.green}✓${c.reset}` : `${c.yellow}✗${c.reset}`;
+    console.log(`  ${prefix} ${role}: ${status.message || (status.healthy ? "ok" : "failed")}`);
+  }
+}
+
+async function runConfigCommand(args: string[]): Promise<void> {
+  const subcommand = args[0];
+
+  switch (subcommand) {
+    case "show": {
+      const status = await getProviderConfigStatus();
+      console.log(JSON.stringify(status.config, null, 2));
+      break;
+    }
+
+    case "validate": {
+      try {
+        const status = await getProviderConfigStatus();
+        console.log(`${c.green}✓${c.reset} Configuration is valid`);
+        console.log(JSON.stringify(status.providers, null, 2));
+      } catch (error) {
+        console.error(`${c.yellow}✗${c.reset} Configuration error:`, error instanceof Error ? error.message : String(error));
+        process.exit(1);
+      }
+      break;
+    }
+
+    case "test": {
+      await initializeProviders();
+      await testProviderConnectivity();
+      break;
+    }
+
+    case "help":
+    case undefined: {
+      console.log("Usage: qmd config <show|validate|test>");
+      break;
+    }
+
+    default:
+      console.error(`Unknown config subcommand: ${subcommand}`);
+      console.error("Use: qmd config <show|validate|test>");
+      process.exit(1);
+  }
+}
+
 async function showStatus(): Promise<void> {
   const dbPath = getDbPath();
   const db = getDb();
@@ -440,47 +498,49 @@ async function showStatus(): Promise<void> {
     console.log(`\n${c.dim}No collections. Run 'qmd collection add .' to index markdown files.${c.reset}`);
   }
 
-  // Models
-  {
-    // hf:org/repo/file.gguf → https://huggingface.co/org/repo
-    const hfLink = (uri: string) => {
-      const match = uri.match(/^hf:([^/]+\/[^/]+)\//);
-      return match ? `https://huggingface.co/${match[1]}` : uri;
-    };
-    console.log(`\n${c.bold}Models${c.reset}`);
-    console.log(`  Embedding:   ${hfLink(DEFAULT_EMBED_MODEL_URI)}`);
-    console.log(`  Reranking:   ${hfLink(DEFAULT_RERANK_MODEL_URI)}`);
-    console.log(`  Generation:  ${hfLink(DEFAULT_GENERATE_MODEL_URI)}`);
+  // Providers
+  let providerStatus: Awaited<ReturnType<typeof getProviderConfigStatus>> | null = null;
+  try {
+    providerStatus = await getProviderConfigStatus();
+    console.log(`\n${c.bold}Providers${c.reset}`);
+    console.log(`  Embedding:   ${providerStatus.providers.embedding.type} / ${providerStatus.providers.embedding.model || "(default)"}`);
+    console.log(`  Reranking:   ${providerStatus.providers.reranking.type} / ${providerStatus.providers.reranking.model || "(default)"}`);
+    console.log(`  Generation:  ${providerStatus.providers.generation.type} / ${providerStatus.providers.generation.model || "(default)"}`);
+  } catch {
+    // Ignore provider config errors in status output
   }
 
-  // Device / GPU info
-  try {
-    const llm = getDefaultLlamaCpp();
-    const device = await llm.getDeviceInfo();
-    console.log(`\n${c.bold}Device${c.reset}`);
-    if (device.gpu) {
-      console.log(`  GPU:      ${c.green}${device.gpu}${c.reset} (offloading: ${device.gpuOffloading ? 'yes' : 'no'})`);
-      if (device.gpuDevices.length > 0) {
-        // Deduplicate and count GPUs
-        const counts = new Map<string, number>();
-        for (const name of device.gpuDevices) {
-          counts.set(name, (counts.get(name) || 0) + 1);
+  // Device / GPU info only when all roles use local llama.cpp
+  if (providerStatus &&
+      providerStatus.providers.embedding.type === "llamacpp" &&
+      providerStatus.providers.reranking.type === "llamacpp" &&
+      providerStatus.providers.generation.type === "llamacpp") {
+    try {
+      const llm = getDefaultLlamaCpp();
+      const device = await llm.getDeviceInfo();
+      console.log(`\n${c.bold}Device${c.reset}`);
+      if (device.gpu) {
+        console.log(`  GPU:      ${c.green}${device.gpu}${c.reset} (offloading: ${device.gpuOffloading ? 'yes' : 'no'})`);
+        if (device.gpuDevices.length > 0) {
+          const counts = new Map<string, number>();
+          for (const name of device.gpuDevices) {
+            counts.set(name, (counts.get(name) || 0) + 1);
+          }
+          const deviceStr = Array.from(counts.entries())
+            .map(([name, count]) => count > 1 ? `${count}× ${name}` : name)
+            .join(', ');
+          console.log(`  Devices:  ${deviceStr}`);
         }
-        const deviceStr = Array.from(counts.entries())
-          .map(([name, count]) => count > 1 ? `${count}× ${name}` : name)
-          .join(', ');
-        console.log(`  Devices:  ${deviceStr}`);
+        if (device.vram) {
+          console.log(`  VRAM:     ${formatBytes(device.vram.free)} free / ${formatBytes(device.vram.total)} total`);
+        }
+      } else {
+        console.log(`  GPU:      ${c.yellow}none${c.reset} (running on CPU — models will be slow)`);
       }
-      if (device.vram) {
-        console.log(`  VRAM:     ${formatBytes(device.vram.free)} free / ${formatBytes(device.vram.total)} total`);
-      }
-    } else {
-      console.log(`  GPU:      ${c.yellow}none${c.reset} (running on CPU — models will be slow)`);
-      console.log(`  ${c.dim}Tip: Install CUDA, Vulkan, or Metal support for GPU acceleration.${c.reset}`);
+      console.log(`  CPU:      ${device.cpuCores} math cores`);
+    } catch {
+      // Don't fail status if LLM init fails
     }
-    console.log(`  CPU:      ${device.cpuCores} math cores`);
-  } catch {
-    // Don't fail status if LLM init fails
   }
 
   // Tips section
@@ -2610,6 +2670,7 @@ function showHelp(): void {
   console.log("Collections & context:");
   console.log("  qmd collection add/list/remove/rename/show   - Manage indexed folders");
   console.log("  qmd context add/list/rm                      - Attach human-written summaries");
+  console.log("  qmd config show/validate/test                - Inspect provider configuration");
   console.log("  qmd ls [collection[/path]]                   - Inspect indexed files");
   console.log("");
   console.log("Maintenance:");
@@ -2993,6 +3054,10 @@ if (isMain) {
       await showStatus();
       break;
 
+    case "config":
+      await runConfigCommand(cli.args);
+      break;
+
     case "update":
       await updateCollections();
       break;
@@ -3015,12 +3080,22 @@ if (isMain) {
 
     case "pull": {
       const refresh = cli.values.refresh === undefined ? false : Boolean(cli.values.refresh);
+      const status = await getProviderConfigStatus();
       const models = [
-        DEFAULT_EMBED_MODEL_URI,
-        DEFAULT_GENERATE_MODEL_URI,
-        DEFAULT_RERANK_MODEL_URI,
-      ];
-      console.log(`${c.bold}Pulling models${c.reset}`);
+        status.providers.embedding,
+        status.providers.reranking,
+        status.providers.generation,
+      ]
+        .filter((p) => p.type === "llamacpp" && !!p.model)
+        .map((p) => p.model!)
+        .filter((model, idx, all) => all.indexOf(model) === idx);
+
+      if (models.length === 0) {
+        console.log("No local models configured (all roles use cloud providers).");
+        break;
+      }
+
+      console.log(`${c.bold}Pulling ${models.length} local model(s)${c.reset}`);
       const results = await pullModels(models, {
         refresh,
         cacheDir: DEFAULT_MODEL_CACHE_DIR,

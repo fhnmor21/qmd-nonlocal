@@ -67,6 +67,8 @@ import {
 import {
   LlamaCpp,
 } from "./llm.js";
+import type { ProviderConfig } from "./providers/base.js";
+import { getProviderConfigStatus, initializeProviders } from "./provider-init.js";
 import {
   setConfigSource,
   loadConfig,
@@ -204,6 +206,12 @@ export interface StoreOptions {
   configPath?: string;
   /** Inline collection config (mutually exclusive with `configPath`) */
   config?: CollectionConfig;
+  /** Optional per-role provider overrides */
+  providers?: Partial<{
+    embedding: ProviderConfig;
+    reranking: ProviderConfig;
+    generation: ProviderConfig;
+  }>;
 }
 
 /**
@@ -304,6 +312,13 @@ export interface QMDStore {
   /** Get index health info (stale embeddings, etc.) */
   getIndexHealth(): Promise<IndexHealthInfo>;
 
+  /** Get active provider configuration summary */
+  getProviders(): Promise<{
+    embedding: { type: string; model?: string };
+    reranking: { type: string; model?: string };
+    generation: { type: string; model?: string };
+  }>;
+
   // ── Lifecycle ───────────────────────────────────────────────────────
 
   /** Close the store and release all resources (LLM models, DB connection) */
@@ -341,6 +356,14 @@ export async function createStore(options: StoreOptions): Promise<QMDStore> {
   }
   if (options.configPath && options.config) {
     throw new Error("Provide either configPath or config, not both");
+  }
+
+  if (options.providers) {
+    await initializeProviders({
+      config: {
+        providers: options.providers,
+      },
+    });
   }
 
   // Create the internal store (opens DB, creates tables)
@@ -521,6 +544,10 @@ export async function createStore(options: StoreOptions): Promise<QMDStore> {
     // Index Health
     getStatus: async () => internal.getStatus(),
     getIndexHealth: async () => internal.getIndexHealth(),
+    getProviders: async () => {
+      const status = await getProviderConfigStatus();
+      return status.providers;
+    },
 
     // Lifecycle
     close: async () => {
