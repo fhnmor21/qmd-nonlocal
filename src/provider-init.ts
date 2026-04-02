@@ -12,6 +12,7 @@ import {
   hasDefaultProviderFactory,
 } from './providers/factory.js';
 import { createLlamaCppProvider } from './providers/llamacpp.js';
+import { createOpenAIProvider } from './providers/openai.js';
 import {
   loadConfig,
   configFileToProviderConfigs,
@@ -32,8 +33,7 @@ function registerAllProviders(): void {
   // Register LlamaCpp provider
   registerProvider('llamacpp', createLlamaCppProvider);
 
-  // TODO Phase 2: Register OpenAI provider
-  // registerProvider('openai', createOpenAIProvider);
+  registerProvider('openai', createOpenAIProvider);
 
   // TODO Phase 2: Register Cohere provider
   // registerProvider('cohere', createCohereProvider);

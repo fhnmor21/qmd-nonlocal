@@ -340,16 +340,16 @@ export function configFileToProviderConfigs(
 
   return {
     embedding: yamlToProviderConfig(
-      filled.providers.embedding,
-      filled.providers.embedding.type
+      filled.providers.embedding!,
+      filled.providers.embedding!.type
     ),
     reranking: yamlToProviderConfig(
-      filled.providers.reranking,
-      filled.providers.reranking.type
+      filled.providers.reranking!,
+      filled.providers.reranking!.type
     ),
     generation: yamlToProviderConfig(
-      filled.providers.generation,
-      filled.providers.generation.type
+      filled.providers.generation!,
+      filled.providers.generation!.type
     ),
   };
 }

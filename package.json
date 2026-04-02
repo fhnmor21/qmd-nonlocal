@@ -48,7 +48,9 @@
     "@modelcontextprotocol/sdk": "^1.25.1",
     "better-sqlite3": "^12.4.5",
     "fast-glob": "^3.3.0",
+    "js-yaml": "^4.1.1",
     "node-llama-cpp": "^3.17.1",
+    "openai": "^6.33.0",
     "picomatch": "^4.0.0",
     "sqlite-vec": "^0.1.7-alpha.2",
     "web-tree-sitter": "0.26.7",
@@ -68,6 +70,7 @@
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.0",
+    "@types/js-yaml": "^4.0.9",
     "tsx": "^4.0.0",
     "vitest": "^3.0.0"
   },

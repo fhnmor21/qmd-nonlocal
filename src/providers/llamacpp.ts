@@ -239,14 +239,12 @@ export class LlamaCppProvider implements LLMProvider {
     try {
       // Convert items to legacy RerankDocument format
       const documents: RerankDocument[] = items.map((item) => ({
-        id: item.id,
+        file: item.id,
         text: item.text,
       }));
 
       // Convert options to legacy format
-      const legacyOptions: LlamaCppRerankOptions = {
-        topK: options?.topK,
-      };
+      const legacyOptions: LlamaCppRerankOptions = {};
 
       const result = await this.impl.rerank(query, documents, legacyOptions);
 
@@ -254,10 +252,10 @@ export class LlamaCppProvider implements LLMProvider {
 
       // Convert result to new format
       return {
-        results: result.ranked.map((item, index) => ({
-          id: item.id,
+        results: result.results.map((item) => ({
+          id: item.file,
           score: item.score,
-          index: items.findIndex((i) => i.id === item.id),
+          index: item.index,
         })),
         model: this.config.model || result.model || 'default',
         usage: {
@@ -280,7 +278,7 @@ export class LlamaCppProvider implements LLMProvider {
       embedding: true,
       generation: true,
       reranking: true,
-      maxBatchSize: null, // No hard limit
+      maxBatchSize: undefined,
       maxInputTokens: this.config.contextSize || 2048,
       maxOutputTokens: 4096,
       embeddingDimensions: undefined, // Model-dependent

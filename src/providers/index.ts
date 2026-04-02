@@ -10,3 +10,6 @@ export * from './factory.js';
 
 // LlamaCpp provider
 export { LlamaCppProvider, createLlamaCppProvider } from './llamacpp.js';
+
+// OpenAI provider
+export { OpenAIProvider, createOpenAIProvider } from './openai.js';

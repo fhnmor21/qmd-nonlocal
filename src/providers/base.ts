@@ -545,7 +545,7 @@ export class ProviderError extends Error {
   constructor(
     message: string,
     public readonly provider: ProviderType,
-    public readonly cause?: Error
+    public readonly originalCause?: Error
   ) {
     super(message);
     this.name = 'ProviderError';
